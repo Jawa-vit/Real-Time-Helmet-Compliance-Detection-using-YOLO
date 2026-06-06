@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>SafeGuard — Construction Safety Monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Inter:wght@300;400;500&display=swap" rel="stylesheet"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+  :root {
+    --bg:        #080c10;
+    --surface:   #0d1117;
+    --panel:     #111820;
+    --border:    #1e2d3d;
+    --accent:    #f97316;
+    --accent2:   #0ea5e9;
+    --danger:    #ef4444;
+    --safe:      #22c55e;
+    --text:      #e2e8f0;
+    --muted:     #64748b;
+    --font-head: 'Rajdhani', sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --font-body: 'Inter', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-body);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Grid noise overlay */
+  body::before {
+    content: '';
+    position: fixed; inset: 0; z-index: 0;
+    background-image:
+      linear-gradient(rgba(249,115,22,.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(249,115,22,.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+  }
+
+  .app { position: relative; z-index: 1; display: flex; flex-direction: column; min-height: 100vh; }
+
+  /* ── Top Bar ── */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 28px; height: 60px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 100;
+  }
+
+  .logo {
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--font-head); font-size: 22px; font-weight: 700;
+    letter-spacing: 2px; color: var(--accent);
+  }
+  .logo-icon {
+    width: 32px; height: 32px;
+    background: var(--accent);
+    clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px;
+  }
+  .logo span { color: var(--text); }
+
+  .header-right { display: flex; align-items: center; gap: 20px; }
+
+  .status-pill {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 12px; border-radius: 20px;
+    background: rgba(34,197,94,.1); border: 1px solid rgba(34,197,94,.3);
+    font-size: 12px; color: var(--safe); font-family: var(--font-mono);
+  }
+  .status-pill .dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--safe);
+    animation: pulse 1.5s infinite;
+  }
+  @keyframes pulse {
+    0%,100% { opacity: 1; }
+    50%      { opacity: 0.3; }
+  }
+
+  .clock {
+    font-family: var(--font-mono); font-size: 13px; color: var(--muted);
+  }
+
+  /* ── Alert Banner ── */
+  #alert-banner {
+    display: none;
+    background: linear-gradient(90deg, #7f1d1d, var(--danger), #7f1d1d);
+    background-size: 200% 100%;
+    animation: slidebg 2s linear infinite;
+    padding: 10px 28px;
+    font-family: var(--font-head); font-size: 16px; font-weight: 600;
+    letter-spacing: 1px; color: #fff;
+    text-align: center;
+  }
+  @keyframes slidebg {
+    0%   { background-position: 0% 0%; }
+    100% { background-position: 200% 0%; }
+  }
+
+  /* ── Main Layout ── */
+  main { flex: 1; padding: 24px 28px; display: flex; flex-direction: column; gap: 20px; }
+
+  /* ── Stat Cards ── */
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+  }
+
+  .stat-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px 22px;
+    position: relative; overflow: hidden;
+    transition: border-color .2s;
+  }
+  .stat-card::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  }
+  .stat-card.danger::before  { background: var(--danger); }
+  .stat-card.warning::before { background: var(--accent); }
+  .stat-card.safe::before    { background: var(--safe); }
+  .stat-card.info::before    { background: var(--accent2); }
+
+  .stat-label {
+    font-size: 11px; letter-spacing: 1.5px; color: var(--muted);
+    text-transform: uppercase; font-weight: 500;
+    margin-bottom: 10px;
+  }
+  .stat-value {
+    font-family: var(--font-head); font-size: 42px; font-weight: 700;
+    line-height: 1;
+  }
+  .stat-card.danger  .stat-value { color: var(--danger); }
+  .stat-card.warning .stat-value { color: var(--accent); }
+  .stat-card.safe    .stat-value { color: var(--safe); }
+  .stat-card.info    .stat-value { color: var(--accent2); }
+  .stat-sub { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+  /* ── Middle row ── */
+  .mid-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+
+  /* ── Panels ── */
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-header {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .panel-title {
+    font-family: var(--font-head); font-size: 15px; font-weight: 600;
+    letter-spacing: 1px; text-transform: uppercase; color: var(--accent);
+  }
+  .panel-body { padding: 16px 20px; flex: 1; }
+
+  /* ── Charts ── */
+  .chart-wrap { position: relative; width: 100%; height: 220px; }
+
+  /* ── Bottom row ── */
+  .bot-row { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; }
+
+  /* ── Violation Log ── */
+  .log-list { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto; }
+  .log-list::-webkit-scrollbar { width: 4px; }
+  .log-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  .log-item {
+    display: grid; grid-template-columns: auto 1fr auto;
+    gap: 12px; align-items: center;
+    padding: 10px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--danger);
+    border-radius: 6px;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .log-item:hover { background: var(--bg); border-color: var(--accent); }
+
+  .log-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--danger);
+    animation: pulse 2s infinite;
+  }
+  .log-info { display: flex; flex-direction: column; gap: 2px; }
+  .log-zone { font-size: 13px; font-weight: 500; }
+  .log-time { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+  .log-badge {
+    padding: 2px 8px; border-radius: 4px;
+    font-family: var(--font-mono); font-size: 10px;
+    background: rgba(239,68,68,.15); color: var(--danger);
+    border: 1px solid rgba(239,68,68,.3);
+    white-space: nowrap;
+  }
+
+  /* ── Zone Status ── */
+  .zone-list { display: flex; flex-direction: column; gap: 10px; }
+  .zone-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .zone-left { display: flex; align-items: center; gap: 10px; }
+  .zone-icon {
+    width: 34px; height: 34px; border-radius: 6px;
+    background: rgba(249,115,22,.1); border: 1px solid rgba(249,115,22,.2);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px;
+  }
+  .zone-name { font-size: 13px; font-weight: 500; }
+  .zone-id   { font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+  .zone-badge {
+    padding: 3px 10px; border-radius: 12px;
+    font-family: var(--font-mono); font-size: 11px;
+  }
+  .zone-badge.online  { background: rgba(34,197,94,.1); color: var(--safe); border: 1px solid rgba(34,197,94,.3); }
+  .zone-badge.offline { background: rgba(239,68,68,.1); color: var(--danger); border: 1px solid rgba(239,68,68,.3); }
+
+  /* ── Snapshot Modal ── */
+  #modal {
+    display: none; position: fixed; inset: 0; z-index: 999;
+    background: rgba(0,0,0,.85);
+    align-items: center; justify-content: center;
+  }
+  #modal.open { display: flex; }
+  .modal-box {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 24px; max-width: 720px; width: 90%;
+  }
+  .modal-header { display: flex; justify-content: space-between; margin-bottom: 16px; }
+  .modal-title { font-family: var(--font-head); font-size: 18px; color: var(--accent); }
+  .modal-close { background: none; border: none; color: var(--muted); font-size: 22px; cursor: pointer; }
+  .modal-img { width: 100%; border-radius: 6px; border: 1px solid var(--border); }
+  .modal-meta { margin-top: 12px; display: flex; gap: 20px; }
+  .modal-meta span { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+
+  /* ── Toast Notification ── */
+  #toast-container { position: fixed; bottom: 24px; right: 24px; z-index: 999; display: flex; flex-direction: column; gap: 10px; }
+  .toast {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 18px;
+    background: var(--panel); border: 1px solid var(--danger);
+    border-left: 4px solid var(--danger);
+    border-radius: 8px;
+    font-size: 13px; color: var(--text);
+    animation: toastin .3s ease;
+    max-width: 320px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.5);
+  }
+  @keyframes toastin {
+    from { transform: translateX(40px); opacity: 0; }
+    to   { transform: translateX(0);    opacity: 1; }
+  }
+  .toast-icon { font-size: 18px; }
+  .toast-text { flex: 1; }
+  .toast-zone { font-weight: 600; color: var(--danger); }
+
+  @media (max-width: 1100px) {
+    .stat-grid { grid-template-columns: repeat(2, 1fr); }
+    .mid-row, .bot-row { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- Header -->
+  <header>
+    <div class="logo">
+      <div class="logo-icon">⛑</div>
+      SAFE<span>GUARD</span>
+    </div>
+    <div class="header-right">
+      <div class="status-pill"><div class="dot"></div> SYSTEM LIVE</div>
+      <div class="clock" id="clock">--:--:--</div>
+    </div>
+  </header>
+
+  <!-- Alert Banner -->
+  <div id="alert-banner">🚨 VIOLATION DETECTED — Worker without helmet spotted on site!</div>
+
+  <main>
+
+    <!-- Stat Cards -->
+    <div class="stat-grid">
+      <div class="stat-card danger">
+        <div class="stat-label">Total Violations</div>
+        <div class="stat-value" id="stat-total">—</div>
+        <div class="stat-sub">All time</div>
+      </div>
+      <div class="stat-card warning">
+        <div class="stat-label">Today's Violations</div>
+        <div class="stat-value" id="stat-today">—</div>
+        <div class="stat-sub" id="stat-date">—</div>
+      </div>
+      <div class="stat-card safe">
+        <div class="stat-label">Cameras Online</div>
+        <div class="stat-value" id="stat-cameras">—</div>
+        <div class="stat-sub">Active zones</div>
+      </div>
+      <div class="stat-card info">
+        <div class="stat-label">Last Violation</div>
+        <div class="stat-value" id="stat-last" style="font-size:22px;padding-top:10px;">—</div>
+        <div class="stat-sub" id="stat-last-zone">—</div>
+      </div>
+    </div>
+
+    <!-- Charts Row -->
+    <div class="mid-row">
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Violations — Last 24 Hours</span>
+        </div>
+        <div class="panel-body">
+          <div class="chart-wrap"><canvas id="hourlyChart"></canvas></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Violations by Zone</span>
+        </div>
+        <div class="panel-body">
+          <div class="chart-wrap"><canvas id="zoneChart"></canvas></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Row -->
+    <div class="bot-row">
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Live Violation Log</span>
+          <span id="viol-count" style="font-family:var(--font-mono);font-size:12px;color:var(--muted)">0 events</span>
+        </div>
+        <div class="panel-body">
+          <div class="log-list" id="log-list">
+            <div style="color:var(--muted);font-size:13px;text-align:center;padding:40px 0">No violations logged yet</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Camera Status</span>
+        </div>
+        <div class="panel-body">
+          <div class="zone-list" id="zone-list">
+            <div style="color:var(--muted);font-size:13px;text-align:center;padding:30px 0">No cameras registered</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<!-- Snapshot Modal -->
+<div id="modal">
+  <div class="modal-box">
+    <div class="modal-header">
+      <span class="modal-title">Violation Snapshot</span>
+      <button class="modal-close" onclick="closeModal()">✕</button>
+    </div>
+    <img id="modal-img" class="modal-img" src="" alt="Violation snapshot"/>
+    <div class="modal-meta">
+      <span id="modal-zone">Zone: —</span>
+      <span id="modal-time">Time: —</span>
+    </div>
+  </div>
+</div>
+
+<!-- Toast Container -->
+<div id="toast-container"></div>
+
+<script>
+const API = "";  // empty = same origin; replace with http://localhost:5000 for dev
+
+// ── Clock ─────────────────────────────────────────────────
+function updateClock() {
+  document.getElementById("clock").textContent =
+    new Date().toLocaleTimeString("en-IN", { hour12: false });
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+document.getElementById("stat-date").textContent =
+  new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short" });
+
+// ── Charts ────────────────────────────────────────────────
+const chartDefaults = {
+  responsive: true, maintainAspectRatio: false,
+  plugins: { legend: { display: false } },
+  scales: {
+    x: { ticks: { color: "#64748b", font: { family: "'JetBrains Mono'" } }, grid: { color: "#1e2d3d" } },
+    y: { ticks: { color: "#64748b", font: { family: "'JetBrains Mono'" } }, grid: { color: "#1e2d3d" }, beginAtZero: true }
+  }
+};
+
+const hourlyCtx = document.getElementById("hourlyChart").getContext("2d");
+const hourlyChart = new Chart(hourlyCtx, {
+  type: "bar",
+  data: { labels: [], datasets: [{ data: [], backgroundColor: "rgba(249,115,22,.7)", borderColor: "#f97316", borderWidth: 1, borderRadius: 4 }] },
+  options: { ...chartDefaults }
+});
+
+const zoneCtx = document.getElementById("zoneChart").getContext("2d");
+const zoneChart = new Chart(zoneCtx, {
+  type: "doughnut",
+  data: {
+    labels: [],
+    datasets: [{
+      data: [],
+      backgroundColor: ["#f97316","#0ea5e9","#22c55e","#ef4444","#a855f7","#eab308"],
+      borderColor: "#111820", borderWidth: 3
+    }]
+  },
+  options: {
+    responsive: true, maintainAspectRatio: false,
+    plugins: {
+      legend: {
+        display: true,
+        position: "bottom",
+        labels: { color: "#e2e8f0", font: { family: "'Inter'" }, padding: 14, boxWidth: 12 }
+      }
+    }
+  }
+});
+
+// ── Violations ────────────────────────────────────────────
+let violations = [];
+
+function renderLog() {
+  const list = document.getElementById("log-list");
+  document.getElementById("viol-count").textContent = `${violations.length} events`;
+  if (!violations.length) {
+    list.innerHTML = `<div style="color:var(--muted);font-size:13px;text-align:center;padding:40px 0">No violations logged yet</div>`;
+    return;
+  }
+  list.innerHTML = violations.slice(0, 50).map(v => {
+    const t = new Date(v.timestamp).toLocaleTimeString("en-IN");
+    const d = new Date(v.timestamp).toLocaleDateString("en-IN", { day:"numeric", month:"short" });
+    return `
+      <div class="log-item" onclick="openModal('${v.filename}','${v.zone}','${v.timestamp}')">
+        <div class="log-dot"></div>
+        <div class="log-info">
+          <div class="log-zone">${v.zone}</div>
+          <div class="log-time">${d} · ${t}</div>
+        </div>
+        <div class="log-badge">NO HELMET</div>
+      </div>`;
+  }).join("");
+}
+
+function updateLastViolation(v) {
+  if (!v) return;
+  const t = new Date(v.timestamp);
+  document.getElementById("stat-last").textContent = t.toLocaleTimeString("en-IN", { hour:"2-digit", minute:"2-digit" });
+  document.getElementById("stat-last-zone").textContent = v.zone;
+}
+
+// ── Alert Banner ──────────────────────────────────────────
+let bannerTimeout;
+function showAlertBanner() {
+  const b = document.getElementById("alert-banner");
+  b.style.display = "block";
+  clearTimeout(bannerTimeout);
+  bannerTimeout = setTimeout(() => b.style.display = "none", 8000);
+}
+
+// ── Toast ─────────────────────────────────────────────────
+function showToast(zone) {
+  const c = document.getElementById("toast-container");
+  const div = document.createElement("div");
+  div.className = "toast";
+  div.innerHTML = `
+    <div class="toast-icon">🚨</div>
+    <div class="toast-text">
+      <div class="toast-zone">${zone}</div>
+      <div>Worker without helmet detected!</div>
+    </div>`;
+  c.appendChild(div);
+  setTimeout(() => div.remove(), 6000);
+}
+
+// ── Modal ─────────────────────────────────────────────────
+function openModal(filename, zone, timestamp) {
+  if (!filename) return;
+  document.getElementById("modal-img").src = `${API}/api/snapshot/${filename}`;
+  document.getElementById("modal-zone").textContent = `Zone: ${zone}`;
+  document.getElementById("modal-time").textContent =
+    `Time: ${new Date(timestamp).toLocaleString("en-IN")}`;
+  document.getElementById("modal").classList.add("open");
+}
+function closeModal() {
+  document.getElementById("modal").classList.remove("open");
+}
+
+// ── Camera Status ─────────────────────────────────────────
+function renderCameras(cameras) {
+  const list = document.getElementById("zone-list");
+  const icons = ["📷","🎥","📹","🔭"];
+  if (!cameras.length) {
+    list.innerHTML = `<div style="color:var(--muted);font-size:13px;text-align:center;padding:30px 0">No cameras registered</div>`;
+    document.getElementById("stat-cameras").textContent = "0";
+    return;
+  }
+  document.getElementById("stat-cameras").textContent = cameras.filter(c=>c.status==="online").length;
+  list.innerHTML = cameras.map((c, i) => `
+    <div class="zone-item">
+      <div class="zone-left">
+        <div class="zone-icon">${icons[i % icons.length]}</div>
+        <div>
+          <div class="zone-name">${c.zone}</div>
+          <div class="zone-id">Last seen: ${c.last_seen ? new Date(c.last_seen).toLocaleTimeString("en-IN") : "—"}</div>
+        </div>
+      </div>
+      <div class="zone-badge ${c.status}">${c.status.toUpperCase()}</div>
+    </div>`).join("");
+}
+
+// ── Fetch & Render All ─────────────────────────────────────
+async function fetchAll() {
+  try {
+    const [vData, sData] = await Promise.all([
+      fetch(`${API}/api/violations`).then(r => r.json()),
+      fetch(`${API}/api/stats`).then(r => r.json()),
+    ]);
+
+    violations = vData;
+    renderLog();
+    updateLastViolation(violations[0]);
+
+    // Stats
+    document.getElementById("stat-total").textContent = sData.total_violations;
+    document.getElementById("stat-today").textContent = sData.today_violations;
+
+    // Hourly chart
+    const hours = Array.from({length:24}, (_,i) => String(i).padStart(2,"0"));
+    hourlyChart.data.labels = hours.map(h => `${h}:00`);
+    hourlyChart.data.datasets[0].data = hours.map(h => sData.hourly[h] || 0);
+    hourlyChart.update();
+
+    // Zone doughnut
+    if (sData.by_zone.length) {
+      zoneChart.data.labels   = sData.by_zone.map(z => z.zone);
+      zoneChart.data.datasets[0].data = sData.by_zone.map(z => z.count);
+      zoneChart.update();
+    }
+
+    // Cameras
+    renderCameras(sData.cameras);
+
+  } catch (e) {
+    console.warn("Backend offline:", e.message);
+  }
+}
+
+// ── Socket.IO ──────────────────────────────────────────────
+const socket = io(API || window.location.origin);
+socket.on("new_violation", (v) => {
+  violations.unshift(v);
+  renderLog();
+  updateLastViolation(v);
+  showToast(v.zone);
+  showAlertBanner();
+  fetchAll();
+});
+
+// ── Init ───────────────────────────────────────────────────
+fetchAll();
+setInterval(fetchAll, 30000);
+</script>
+</body>
+</html>
